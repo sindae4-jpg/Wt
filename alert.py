@@ -6,10 +6,9 @@ import requests
 SYMBOL = "ETHUSDT"
 INTERVAL = "30m"
 N1, N2 = 10, 21
-WT_THRESHOLD = -55.0
-BB_LEN, BB_MULT = 20, 2.0
-BB_BREAK_MODE = "low"
-ONLY_GOLDEN = True
+SHORT_LEVEL = 50.0
+LONG_LEVEL = -50.0
+RSI_LEN = 14
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
@@ -44,9 +43,12 @@ def get_indicators() -> pd.DataFrame:
     closed["wt1"] = ci.ewm(span=N2, adjust=False).mean()
     closed["wt2"] = closed["wt1"].rolling(4).mean()
 
-    bb_mid = closed["close"].rolling(BB_LEN).mean()
-    bb_std = closed["close"].rolling(BB_LEN).std(ddof=0)
-    closed["bb_lower"] = bb_mid - BB_MULT * bb_std
+    delta = closed["close"].diff()
+    gain = delta.clip(lower=0)
+    loss = (-delta).clip(lower=0)
+    avg_gain = gain.ewm(alpha=1 / RSI_LEN, min_periods=RSI_LEN, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1 / RSI_LEN, min_periods=RSI_LEN, adjust=False).mean()
+    closed["rsi"] = 100 - (100 / (1 + avg_gain / avg_loss))
     return closed
 
 def main():
@@ -55,26 +57,32 @@ def main():
 
     golden = prev["wt1"] <= prev["wt2"] and curr["wt1"] > curr["wt2"]
     dead = prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"]
-    cross_ok = golden if ONLY_GOLDEN else (golden or dead)
-    wt_low_ok = curr["wt2"] < WT_THRESHOLD
-    bb_price = prev["low"] if BB_BREAK_MODE == "low" else prev["close"]
-    bb_break_ok = bb_price < prev["bb_lower"]
+
+    long_signal = golden and curr["wt2"] <= LONG_LEVEL
+    short_signal = dead and curr["wt2"] >= SHORT_LEVEL
 
     if SEND_TEST:
         send_telegram(
-            f"[테스트] {SYMBOL} {INTERVAL} 현재 수치\n"
+            f"[테스트] {SYMBOL} {INTERVAL}\n"
             f"WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f}\n"
-            f"직전 BB 하단: {prev['bb_lower']:.2f} (직전 저가: {prev['low']:.2f})\n"
-            f"종가: {curr['close']:.2f} | 조건 충족: {cross_ok and wt_low_ok and bb_break_ok}"
+            f"RSI({RSI_LEN}): {curr['rsi']:.2f}\n"
+            f"종가: {curr['close']:.2f}\n"
+            f"롱: {long_signal} | 숏: {short_signal}"
         )
         return
 
-    if cross_ok and wt_low_ok and bb_break_ok:
-        side = "상향 돌파" if golden else "하향 돌파"
+    if long_signal:
         send_telegram(
-            f"[{SYMBOL} {INTERVAL}] 동시 조건 충족!\n"
-            f"WT Cross: {side} (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
-            f"직전 BB 하단 이탈: {bb_price:.2f} < {prev['bb_lower']:.2f}\n"
+            f"[롱 신호] {SYMBOL} {INTERVAL}\n"
+            f"WT 상향 돌파 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+            f"RSI({RSI_LEN}): {curr['rsi']:.2f}\n"
+            f"마감 종가: {curr['close']:.2f}"
+        )
+    elif short_signal:
+        send_telegram(
+            f"[숏 신호] {SYMBOL} {INTERVAL}\n"
+            f"WT 하향 돌파 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+            f"RSI({RSI_LEN}): {curr['rsi']:.2f}\n"
             f"마감 종가: {curr['close']:.2f}"
         )
 
