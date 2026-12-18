@@ -1,0 +1,24 @@
+name: WT Cross Alert
+on:
+  schedule:
+    - cron: '1,31 * * * *'
+  workflow_dispatch:
+    inputs:
+      send_test:
+        description: '테스트 메시지 보내기 (1=보냄, 0=안 보냄)'
+        default: '1'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pandas requests
+      - env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          SEND_TEST: ${{ github.event.inputs.send_test || '0' }}
+        run: python alert.py
