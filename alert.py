@@ -4,11 +4,13 @@ import pandas as pd
 import requests
 
 SYMBOL = "ETHUSDT"
-INTERVAL = "30m"
 N1, N2 = 10, 21
-SHORT_LEVEL = 50.0
-LONG_LEVEL = -50.0
 RSI_LEN = 14
+
+RULES = [
+    {"label": "30분", "interval": "30m", "short": 50.0, "long": -50.0},
+    {"label": "5분", "interval": "5m", "short": 55.0, "long": -55.0},
+]
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
@@ -19,9 +21,9 @@ def send_telegram(msg: str):
     r = requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=10)
     r.raise_for_status()
 
-def get_indicators() -> pd.DataFrame:
+def get_indicators(interval: str) -> tuple[pd.DataFrame, int]:
     url = "https://data-api.binance.vision/api/v3/klines"
-    params = {"symbol": SYMBOL, "interval": INTERVAL, "limit": 200}
+    params = {"symbol": SYMBOL, "interval": interval, "limit": 200}
     r = requests.get(url, params=params, timeout=10)
     r.raise_for_status()
     cols = [
@@ -49,42 +51,48 @@ def get_indicators() -> pd.DataFrame:
     avg_gain = gain.ewm(alpha=1 / RSI_LEN, min_periods=RSI_LEN, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / RSI_LEN, min_periods=RSI_LEN, adjust=False).mean()
     closed["rsi"] = 100 - (100 / (1 + avg_gain / avg_loss))
-    return closed
+    return closed, now_ms
 
 def main():
-    df = get_indicators()
-    prev, curr = df.iloc[-2], df.iloc[-1]
+    test_lines = []
 
-    golden = prev["wt1"] <= prev["wt2"] and curr["wt1"] > curr["wt2"]
-    dead = prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"]
+    for rule in RULES:
+        df, now_ms = get_indicators(rule["interval"])
+        prev, curr = df.iloc[-2], df.iloc[-1]
+        label = rule["label"]
 
-    long_signal = golden and curr["wt2"] <= LONG_LEVEL
-    short_signal = dead and curr["wt2"] >= SHORT_LEVEL
+        golden = prev["wt1"] <= prev["wt2"] and curr["wt1"] > curr["wt2"]
+        dead = prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"]
+        long_sig = golden and curr["wt2"] <= rule["long"]
+        short_sig = dead and curr["wt2"] >= rule["short"]
 
-    if SEND_TEST:
-        send_telegram(
-            f"[테스트] {SYMBOL} {INTERVAL}\n"
-            f"WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f}\n"
-            f"RSI({RSI_LEN}): {curr['rsi']:.2f}\n"
-            f"종가: {curr['close']:.2f}\n"
-            f"롱: {long_signal} | 숏: {short_signal}"
-        )
-        return
+        if SEND_TEST:
+            test_lines.append(
+                f"[{label}] WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f} | "
+                f"RSI: {curr['rsi']:.2f} | 종가: {curr['close']:.2f}\n"
+                f"롱: {long_sig} | 숏: {short_sig}"
+            )
+            continue
 
-    if long_signal:
-        send_telegram(
-            f"[롱 신호] {SYMBOL} {INTERVAL}\n"
-            f"WT 상향 돌파 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
-            f"RSI({RSI_LEN}): {curr['rsi']:.2f}\n"
-            f"마감 종가: {curr['close']:.2f}"
-        )
-    elif short_signal:
-        send_telegram(
-            f"[숏 신호] {SYMBOL} {INTERVAL}\n"
-            f"WT 하향 돌파 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
-            f"RSI({RSI_LEN}): {curr['rsi']:.2f}\n"
-            f"마감 종가: {curr['close']:.2f}"
-        )
+        # 마감 6분 이내 캔들만 전송(중복 알림 방지)
+        if now_ms - int(curr["close_time"]) > 6 * 60 * 1000:
+            continue
+
+        if long_sig:
+            send_telegram(
+                f"[{label} 롱] {SYMBOL}\n"
+                f"WT 초록콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+                f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.2f}"
+            )
+        elif short_sig:
+            send_telegram(
+                f"[{label} 숏] {SYMBOL}\n"
+                f"WT 빨콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+                f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.2f}"
+            )
+
+    if SEND_TEST and test_lines:
+        send_telegram(f"[테스트] {SYMBOL}\n\n" + "\n\n".join(test_lines))
 
 if __name__ == "__main__":
     main()
