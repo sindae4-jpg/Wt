@@ -21,7 +21,7 @@ def send_telegram(msg: str):
     r.raise_for_status()
 
 def get_indicators() -> pd.DataFrame:
-    url = "https://fapi.binance.com/fapi/v1/klines"
+    url = [https://data-api.binance.vision/api/v3/klines](https://data-api.binance.vision/api/v3/klines)"
     params = {"symbol": SYMBOL, "interval": INTERVAL, "limit": 200}
     r = requests.get(url, params=params, timeout=10)
     r.raise_for_status()
