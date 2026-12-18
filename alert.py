@@ -3,32 +3,33 @@ import time
 import pandas as pd
 import requests
 
-# ===== 설정값 =====
-SYMBOL = "ETHUSDT"          # 바이낸스 선물 심볼
-INTERVAL = "30m"            # 타임프레임
-N1, N2 = 10, 21             # WT_CROSS_LB 기본값
-WT_THRESHOLD = -55.0        # 크로스 값 기준 (-55 미만)
-BB_LEN, BB_MULT = 20, 2.0   # 볼린저 밴드 기본값 (20, 2)
-BB_BREAK_MODE = "low"       # "low": 저가 이탈 / "close": 종가 이탈
-ONLY_GOLDEN = True          # True: 상향 돌파(초록 점)만
+SYMBOL = "ETHUSDT"
+INTERVAL = "30m"
+N1, N2 = 10, 21
+WT_THRESHOLD = -55.0
+BB_LEN, BB_MULT = 20, 2.0
+BB_BREAK_MODE = "low"
+ONLY_GOLDEN = True
 
-TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
-CHAT_ID = os.environ["CHAT_ID"]
-SEND_TEST = os.environ.get("SEND_TEST", "0") == "1"
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
+CHAT_ID = os.environ["CHAT_ID"].strip()
+SEND_TEST = os.environ.get("SEND_TEST", "0").strip() == "1"
 
 def send_telegram(msg: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=10).raise_for_status()
+    r = requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=10)
+    r.raise_for_status()
 
 def get_indicators() -> pd.DataFrame:
     url = "https://fapi.binance.com/fapi/v1/klines"
     params = {"symbol": SYMBOL, "interval": INTERVAL, "limit": 200}
-    raw = requests.get(url, params=params, timeout=10).json()
+    r = requests.get(url, params=params, timeout=10)
+    r.raise_for_status()
     cols = [
         "open_time", "open", "high", "low", "close", "volume",
         "close_time", "qav", "trades", "tbbav", "tbqav", "ignore"
     ]
-    df = pd.DataFrame(raw, columns=cols)
+    df = pd.DataFrame(r.json(), columns=cols)
     for c in ["high", "low", "close"]:
         df[c] = df[c].astype(float)
     df["close_time"] = df["close_time"].astype(int)
@@ -56,11 +57,26 @@ def main():
     dead = prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"]
     cross_ok = golden if ONLY_GOLDEN else (golden or dead)
     wt_low_ok = curr["wt2"] < WT_THRESHOLD
-
     bb_price = prev["low"] if BB_BREAK_MODE == "low" else prev["close"]
     bb_break_ok = bb_price < prev["bb_lower"]
 
     if SEND_TEST:
         send_telegram(
             f"[테스트] {SYMBOL} {INTERVAL} 현재 수치\n"
-            f"WT1: {curr['wt1']:.2f
+            f"WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f}\n"
+            f"직전 BB 하단: {prev['bb_lower']:.2f} (직전 저가: {prev['low']:.2f})\n"
+            f"종가: {curr['close']:.2f} | 조건 충족: {cross_ok and wt_low_ok and bb_break_ok}"
+        )
+        return
+
+    if cross_ok and wt_low_ok and bb_break_ok:
+        side = "상향 돌파" if golden else "하향 돌파"
+        send_telegram(
+            f"[{SYMBOL} {INTERVAL}] 동시 조건 충족!\n"
+            f"WT Cross: {side} (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+            f"직전 BB 하단 이탈: {bb_price:.2f} < {prev['bb_lower']:.2f}\n"
+            f"마감 종가: {curr['close']:.2f}"
+        )
+
+if __name__ == "__main__":
+    main()
