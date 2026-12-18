@@ -63,8 +63,8 @@ def main():
 
         golden = prev["wt1"] <= prev["wt2"] and curr["wt1"] > curr["wt2"]
         dead = prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"]
-        long_sig = golden and curr["wt2"] <= rule["long"]
-        short_sig = dead and curr["wt2"] >= rule["short"]
+        long_sig = dead and curr["wt2"] <= rule["long"]
+        short_sig = golden and curr["wt2"] >= rule["short"]
 
         if SEND_TEST:
             test_lines.append(
@@ -74,20 +74,19 @@ def main():
             )
             continue
 
-        # 마감 6분 이내 캔들만 전송(중복 알림 방지)
         if now_ms - int(curr["close_time"]) > 6 * 60 * 1000:
             continue
 
         if long_sig:
             send_telegram(
                 f"[{label} 롱] {SYMBOL}\n"
-                f"WT 초록콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+                f"WT 빨콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
                 f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.2f}"
             )
         elif short_sig:
             send_telegram(
                 f"[{label} 숏] {SYMBOL}\n"
-                f"WT 빨콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+                f"WT 초록콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
                 f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.2f}"
             )
 
