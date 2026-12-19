@@ -2,7 +2,7 @@ import os
 import re
 import requests
 
-URL = "https://www.korearace.com/LiveTool/MapAI.asp?raceKey=20261219906"
+URL = "https://www.korearace.com/LiveTool/MapAI.asp"
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
 
