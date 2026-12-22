@@ -1,12 +1,20 @@
 name: WT Cross Alert
+
 on:
   schedule:
-        - cron: '*/5 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       send_test:
         description: '테스트 메시지 보내기 (1=보냄, 0=안 보냄)'
         default: '1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wt-alert
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -22,3 +30,13 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           SEND_TEST: ${{ github.event.inputs.send_test || '0' }}
         run: python alert.py
+      - name: Commit state.json if changed
+        run: |
+          if [ -f state.json ] && ! git diff --quiet -- state.json 2>/dev/null || [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            if git commit -m "chore: update alert state [skip ci]"; then
+              git push || (git pull --rebase --autostash && git push)
+            fi
+          fi
