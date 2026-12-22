@@ -10,8 +10,8 @@ RSI_LONG = 25.0
 RSI_SHORT = 75.0
 
 WT_RULES = [
-    {"label": "30분", "interval": "30m", "short": 50.0, "long": -50.0},
-    {"label": "5분", "interval": "5m", "short": 55.0, "long": -55.0},
+    {"label": "30분", "interval": "30m", "short": 45.0, "long": -45.0},
+    {"label": "5분", "interval": "5m", "short": 45.0, "long": -45.0},
 ]
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
