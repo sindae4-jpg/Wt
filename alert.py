@@ -19,10 +19,20 @@ RSI_LEN = 12
 RSI_LONG = 25.0
 RSI_SHORT = 75.0
 
+# 기존 30분/5분 WT 규칙: cross_mode="momentum" (기존 방식 그대로 유지)
+# - 5분봉 기준값: short 60.0 / long -60.0
 WT_RULES = [
-    {"key": "wt_30m", "label": "30분", "interval": "30m", "short": 45.0, "long": -45.0},
-    {"key": "wt_5m", "label": "5분", "interval": "5m", "short": 45.0, "long": -45.0},
+    {"key": "wt_30m", "label": "30분", "interval": "30m", "short": 45.0, "long": -45.0, "cross_mode": "momentum"},
+    {"key": "wt_5m", "label": "5분", "interval": "5m", "short": 60.0, "long": -60.0, "cross_mode": "momentum"},
 ]
+
+# 신규 1시간봉 WT 녹콩/빨콩 반전 크로스 조건
+# - 기존 alert.py 임계값 판정 방식과 동일하게 curr["wt2"] 기준 사용
+WT_1H_KEY = "wt_1h"
+WT_1H_LABEL = "1시간"
+WT_1H_SHORT = 55.0
+WT_1H_LONG = -55.0
+
 RSI_1H_KEY = "rsi_1h"
 LEGACY_KEYS = ("wt_30m", "wt_5m", "rsi_1h")
 
@@ -199,12 +209,47 @@ def get_indicators(sym_cfg: dict, interval: str) -> tuple[pd.DataFrame, int, str
     return closed, now_ms, source
 
 
+def eval_wt_signal(
+    prev,
+    curr,
+    long_threshold: float,
+    short_threshold: float,
+    cross_mode: str = "momentum",
+) -> tuple[bool, bool, str, str]:
+    """
+    WT 크로스 신호 판정 (임계값 기준: 기존 alert.py와 동일하게 curr["wt2"] 사용)
+    - golden: 녹콩/상향 돌파 (prev_wt1 <= prev_wt2 and curr_wt1 > curr_wt2)
+    - dead:   빨콩/하향 돌파 (prev_wt1 >= prev_wt2 and curr_wt1 < curr_wt2)
+    - cross_mode="momentum" (기존 30분/5분):
+        * long_sig  = dead   and curr["wt2"] <= long_threshold
+        * short_sig = golden and curr["wt2"] >= short_threshold
+    - cross_mode="reversal" (신규 1시간봉 녹콩/빨콩):
+        * long_sig  = golden and curr["wt2"] <= long_threshold
+        * short_sig = dead   and curr["wt2"] >= short_threshold
+    """
+    if pd.isna(prev["wt1"]) or pd.isna(prev["wt2"]) or pd.isna(curr["wt1"]) or pd.isna(curr["wt2"]):
+        return False, False, "", ""
+
+    golden = bool(prev["wt1"] <= prev["wt2"] and curr["wt1"] > curr["wt2"])
+    dead = bool(prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"])
+
+    if cross_mode == "reversal":
+        long_sig = golden and float(curr["wt2"]) <= long_threshold
+        short_sig = dead and float(curr["wt2"]) >= short_threshold
+        return long_sig, short_sig, "WT 녹콩", "WT 빨콩"
+
+    # 기존 momentum 방식 (30분/5분)
+    long_sig = dead and float(curr["wt2"]) <= long_threshold
+    short_sig = golden and float(curr["wt2"]) >= short_threshold
+    return long_sig, short_sig, "WT 빨콩", "WT 초록콩"
+
+
 def iter_pending_indices(df: pd.DataFrame, last_close_time: int | None) -> tuple[list[int], int | None]:
     if len(df) < 2:
         return [], None
 
     if last_close_time is None:
-        # 첫 실행(신규 종목 포함): 과거 폭탄 알림 방지를 위해 최신 마감 봉 1개만 기준점으로 저장
+        # 첫 실행(신규 종목/신규 조건 키 포함): 과거 폭탄 알림 방지를 위해 최신 마감 봉 1개만 기준점으로 저장
         return [], int(df.iloc[-1]["close_time"])
 
     pending = [i for i in range(1, len(df)) if int(df.iloc[i]["close_time"]) > last_close_time]
@@ -213,74 +258,96 @@ def iter_pending_indices(df: pd.DataFrame, last_close_time: int | None) -> tuple
     return pending, None
 
 
+def process_wt_rule(
+    symbol: str,
+    dp: int,
+    df: pd.DataFrame,
+    now_ms: int,
+    source: str,
+    sym_state: dict,
+    state: dict,
+    rule: dict,
+    sym_test_lines: list[str],
+) -> None:
+    label = rule["label"]
+    key = rule["key"]
+    cross_mode = rule.get("cross_mode", "momentum")
+
+    if SEND_TEST:
+        prev, curr = df.iloc[-2], df.iloc[-1]
+        long_sig, short_sig, _, _ = eval_wt_signal(
+            prev, curr, rule["long"], rule["short"], cross_mode=cross_mode
+        )
+        sym_test_lines.append(
+            f"[{label}|{source}] WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f} | "
+            f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.{dp}f} | "
+            f"롱: {long_sig} / 숏: {short_sig}"
+        )
+        return
+
+    last_ct = sym_state.get(key)
+    last_ct = int(last_ct) if last_ct is not None else None
+    pending, init_ct = iter_pending_indices(df, last_ct)
+
+    if init_ct is not None:
+        sym_state[key] = init_ct
+        save_state(state)
+        return
+
+    for i in pending:
+        prev, curr = df.iloc[i - 1], df.iloc[i]
+        ct = int(curr["close_time"])
+        long_sig, short_sig, long_dot, short_dot = eval_wt_signal(
+            prev, curr, rule["long"], rule["short"], cross_mode=cross_mode
+        )
+
+        tag = delay_tag(now_ms, ct)
+        candle_time = fmt_kst(ct)
+
+        if long_sig:
+            send_telegram(
+                f"[{label} 롱] {symbol}{tag}\n"
+                f"{long_dot} (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+                f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.{dp}f}\n"
+                f"마감: {candle_time} KST ({source})"
+            )
+        elif short_sig:
+            send_telegram(
+                f"[{label} 숏] {symbol}{tag}\n"
+                f"{short_dot} (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
+                f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.{dp}f}\n"
+                f"마감: {candle_time} KST ({source})"
+            )
+
+        sym_state[key] = ct
+        save_state(state)
+
+
 def process_symbol(sym_cfg: dict, state: dict, test_blocks: list[str]) -> None:
     symbol = sym_cfg["symbol"]
     dp = sym_cfg["price_dp"]
     sym_state = get_sym_state(state, symbol)
-    sym_test_lines = []
+    sym_test_lines: list[str] = []
 
     for rule in WT_RULES:
         df, now_ms, source = get_indicators(sym_cfg, rule["interval"])
         if len(df) < 2:
             continue
+        process_wt_rule(symbol, dp, df, now_ms, source, sym_state, state, rule, sym_test_lines)
 
-        label = rule["label"]
-        key = rule["key"]
-
-        if SEND_TEST:
-            prev, curr = df.iloc[-2], df.iloc[-1]
-            golden = prev["wt1"] <= prev["wt2"] and curr["wt1"] > curr["wt2"]
-            dead = prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"]
-            long_sig = dead and curr["wt2"] <= rule["long"]
-            short_sig = golden and curr["wt2"] >= rule["short"]
-            sym_test_lines.append(
-                f"[{label}|{source}] WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f} | "
-                f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.{dp}f} | "
-                f"롱: {long_sig} / 숏: {short_sig}"
-            )
-            continue
-
-        last_ct = sym_state.get(key)
-        last_ct = int(last_ct) if last_ct is not None else None
-        pending, init_ct = iter_pending_indices(df, last_ct)
-
-        if init_ct is not None:
-            sym_state[key] = init_ct
-            save_state(state)
-            continue
-
-        for i in pending:
-            prev, curr = df.iloc[i - 1], df.iloc[i]
-            ct = int(curr["close_time"])
-            golden = prev["wt1"] <= prev["wt2"] and curr["wt1"] > curr["wt2"]
-            dead = prev["wt1"] >= prev["wt2"] and curr["wt1"] < curr["wt2"]
-            long_sig = dead and curr["wt2"] <= rule["long"]
-            short_sig = golden and curr["wt2"] >= rule["short"]
-
-            tag = delay_tag(now_ms, ct)
-            candle_time = fmt_kst(ct)
-
-            if long_sig:
-                send_telegram(
-                    f"[{label} 롱] {symbol}{tag}\n"
-                    f"WT 빨콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
-                    f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.{dp}f}\n"
-                    f"마감: {candle_time} KST ({source})"
-                )
-            elif short_sig:
-                send_telegram(
-                    f"[{label} 숏] {symbol}{tag}\n"
-                    f"WT 초록콩 (WT1: {curr['wt1']:.2f} / WT2: {curr['wt2']:.2f})\n"
-                    f"RSI({RSI_LEN}): {curr['rsi']:.2f} | 종가: {curr['close']:.{dp}f}\n"
-                    f"마감: {candle_time} KST ({source})"
-                )
-
-            sym_state[key] = ct
-            save_state(state)
-
-    # 1시간봉 RSI(12) 알림
-    df_1h, now_ms, source_1h = get_indicators(sym_cfg, "1h")
+    # 1시간봉 데이터 1회 조회 후 WT 녹콩/빨콩(wt_1h) 및 RSI(12)(rsi_1h) 판정
+    df_1h, now_ms_1h, source_1h = get_indicators(sym_cfg, "1h")
     if len(df_1h) >= 2:
+        wt_1h_rule = {
+            "key": WT_1H_KEY,
+            "label": WT_1H_LABEL,
+            "interval": "1h",
+            "short": WT_1H_SHORT,
+            "long": WT_1H_LONG,
+            "cross_mode": "reversal",
+        }
+        process_wt_rule(symbol, dp, df_1h, now_ms_1h, source_1h, sym_state, state, wt_1h_rule, sym_test_lines)
+
         if SEND_TEST:
             curr_1h = df_1h.iloc[-1]
             rsi_long_sig = curr_1h["rsi"] <= RSI_LONG
@@ -306,7 +373,7 @@ def process_symbol(sym_cfg: dict, state: dict, test_blocks: list[str]) -> None:
                 rsi_long_sig = curr_1h["rsi"] <= RSI_LONG
                 rsi_short_sig = curr_1h["rsi"] >= RSI_SHORT
 
-                tag = delay_tag(now_ms, ct)
+                tag = delay_tag(now_ms_1h, ct)
                 candle_time = fmt_kst(ct)
 
                 if rsi_long_sig:
